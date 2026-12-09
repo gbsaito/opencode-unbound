@@ -1,0 +1,167 @@
+name: release-linux
+
+# opencode-unbound Linux releases: CLI tarballs + AppImages for x64/arm64.
+# Triggered by version tags (v2.5.0) or manual dispatch.
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to build, without leading v (e.g. 2.5.0)"
+        required: true
+        default: "2.5.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x64
+            runner: ubuntu-latest
+            appimage_arch: x86_64
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+            appimage_arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          # Root package.json pins bun@1.4.4; 1.4.5 satisfies the ^1.4.4
+          # range enforced by packages/script and fixes 1.4.4 native-package bugs.
+          bun-version: 1.4.5
+
+      - name: Resolve version
+        id: ver
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            V='${{ inputs.version }}'
+          else
+            V="${GITHUB_REF_NAME#v}"
+          fi
+          V="${V#v}"
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          {
+            echo "OPENCODE_VERSION=$V"
+            echo "OPENCODE_CHANNEL=latest"
+          } >> "$GITHUB_ENV"
+          echo "Building opencode-unbound $V for ${{ matrix.target }}"
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build CLI binary
+        shell: bash
+        env:
+          OPENCODE_TARGET: ${{ matrix.target }}
+        run: bun run --cwd packages/cli script/build.ts --outdir=dist-release
+
+      - name: Package tarball
+        shell: bash
+        run: |
+          set -euo pipefail
+          V="${{ steps.ver.outputs.version }}"
+          T="${{ matrix.target }}"
+          STAGE="stage/opencode-unbound-$V-$T"
+          mkdir -p "$STAGE/bin"
+          cp "packages/cli/dist-release/cli-$T/bin/opencode" "$STAGE/bin/opencode"
+          cp LICENSE "$STAGE/"
+          cp UNBOUND.md "$STAGE/README.md"
+          tar -czf "opencode-unbound-$V-$T.tar.gz" -C stage "opencode-unbound-$V-$T"
+          ls -lh "opencode-unbound-$V-$T.tar.gz"
+
+      - name: Package AppImage
+        shell: bash
+        env:
+          APPIMAGE_ARCH: ${{ matrix.appimage_arch }}
+        run: |
+          set -euo pipefail
+          V="${{ steps.ver.outputs.version }}"
+          T="${{ matrix.target }}"
+          curl -fL -o /tmp/appimagetool "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-$APPIMAGE_ARCH.AppImage"
+          chmod +x /tmp/appimagetool
+          rm -rf AppDir && mkdir -p AppDir/usr/bin
+          cp "packages/cli/dist-release/cli-$T/bin/opencode" AppDir/usr/bin/opencode
+          cat > AppDir/AppRun <<'APPRUN'
+          #!/bin/sh
+          exec "$(dirname "$0")/usr/bin/opencode" "$@"
+          APPRUN
+          chmod +x AppDir/AppRun
+          cp packages/desktop/icons/prod/128x128.png AppDir/opencode-unbound.png
+          cat > AppDir/opencode-unbound.desktop <<'DESKTOP'
+          [Desktop Entry]
+          Name=OpenCode Unbound
+          Comment=OpenCode with guardrails removed
+          Exec=opencode
+          Icon=opencode-unbound
+          Type=Application
+          Categories=Development;Utility;
+          Terminal=true
+          DESKTOP
+          ARCH="$APPIMAGE_ARCH" APPIMAGE_EXTRACT_AND_RUN=1 /tmp/appimagetool AppDir "opencode-unbound-$V-$T.AppImage"
+          chmod +x "opencode-unbound-$V-$T.AppImage"
+          ls -lh "opencode-unbound-$V-$T.AppImage"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: opencode-unbound-${{ matrix.target }}
+          path: |
+            opencode-unbound-*.tar.gz
+            opencode-unbound-*.AppImage
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve version
+        id: ver
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            V='${{ inputs.version }}'
+          else
+            V="${GITHUB_REF_NAME#v}"
+          fi
+          echo "version=${V#v}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Checksums
+        shell: bash
+        run: |
+          cd artifacts
+          sha256sum opencode-unbound-*.tar.gz opencode-unbound-*.AppImage > checksums.sha256
+          cat checksums.sha256
+
+      - name: Publish GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.ver.outputs.version }}
+          name: opencode-unbound v${{ steps.ver.outputs.version }}
+          body: |
+            OpenCode Unbound — OpenCode 2.5.0 with model-prompt guardrails removed and telemetry disabled. See UNBOUND.md in the repo for details.
+
+            Linux builds (glibc):
+            - `opencode-unbound-<version>-linux-x64.tar.gz` / `.AppImage`
+            - `opencode-unbound-<version>-linux-arm64.tar.gz` / `.AppImage`
+
+            Install (tarball): extract and put `bin/opencode` on your PATH. It is a drop-in replacement for the npm `@opencode/cli` binary (same version, profile, database, and service).
+            Self-update is disabled in this build; update by downloading a newer release.
+          files: |
+            artifacts/opencode-unbound-*.tar.gz
+            artifacts/opencode-unbound-*.AppImage
+            artifacts/checksums.sha256
+          fail_on_unmatched_files: true
