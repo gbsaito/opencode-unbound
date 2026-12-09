@@ -39,8 +39,23 @@ redaction in debug/export output are unchanged.
 
 ## Install
 
-Download the Linux tarball for your architecture from Releases, extract,
-and put `bin/opencode` on your PATH:
+With curl (recommended) — downloads the latest release, verifies its
+checksum, backs up your existing binary to
+`~/.local/share/opencode-unbound/backups/<timestamp>/opencode.original`,
+and replaces it in place:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/gbsaito/opencode-unbound/main/install.sh | bash
+```
+
+Restore the original at any time:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/gbsaito/opencode-unbound/main/install.sh | bash -s -- --uninstall
+```
+
+Manual install: download the Linux tarball for your architecture from
+Releases, extract, and put `bin/opencode` on your PATH:
 
 ```bash
 tar xzf opencode-unbound-<version>-linux-x64.tar.gz

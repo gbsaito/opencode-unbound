@@ -76,6 +76,7 @@ jobs:
           cp "packages/cli/dist-release/cli-$T/bin/opencode" "$STAGE/bin/opencode"
           cp LICENSE "$STAGE/"
           cp UNBOUND.md "$STAGE/README.md"
+          cp install.sh "$STAGE/"
           tar -czf "opencode-unbound-$V-$T.tar.gz" -C stage "opencode-unbound-$V-$T"
           ls -lh "opencode-unbound-$V-$T.tar.gz"
 

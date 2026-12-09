@@ -1,3 +1,27 @@
+## OpenCode Unbound (this fork)
+
+OpenCode 2.5.0 with model-prompt guardrails removed, telemetry disabled, and self-update refused. See [UNBOUND.md](UNBOUND.md) for exactly what changes.
+
+### Install / replace your existing binary (Linux, curl)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/gbsaito/opencode-unbound/main/install.sh | bash
+```
+
+This downloads the latest GitHub release for your architecture (`linux-x64`/`linux-arm64`), verifies it against the release `checksums.sha256`, backs up your current `opencode` binary to `~/.local/share/opencode-unbound/backups/<timestamp>/opencode.original`, and installs the patched binary in its place (npm installs are replaced at the real binary behind `~/.local/bin/opencode`). It is a drop-in replacement: same version, profile, database, and service.
+
+Options: `--version <v>` for a specific release, `--bin <path>` to target a specific binary, `--dry-run` to preview.
+
+### Uninstall / restore your original binary
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/gbsaito/opencode-unbound/main/install.sh | bash -s -- --uninstall
+```
+
+This restores the backed-up original binary to its original path (backups are kept for reference). Manual installs (tarball/AppImage) are on the [Releases page](https://github.com/gbsaito/opencode-unbound/releases).
+
+---
+
 <p align="center">
   <a href="https://opencode.ai">
     <picture>
