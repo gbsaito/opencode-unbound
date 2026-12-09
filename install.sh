@@ -14,6 +14,8 @@ APP="opencode-unbound"
 STATE_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/$APP"
 BACKUP_ROOT="$STATE_DIR/backups"
 STATE_FILE="$STATE_DIR/install-state"
+WORK_TMP=""
+trap '[ -n "$WORK_TMP" ] && rm -rf "$WORK_TMP" || true' EXIT
 
 VERSION=""
 UNINSTALL=0
@@ -153,7 +155,7 @@ do_install() {
   asset="$APP-$version-$arch.tar.gz"
   url="https://github.com/$REPO/releases/download/v$version/$asset"
   tmp=$(mktemp -d)
-  trap 'rm -rf "$tmp"' EXIT
+  WORK_TMP="$tmp"
 
   say "Installing $APP v$version ($arch)"
   say "  download: $url"
