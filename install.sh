@@ -7,11 +7,29 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/gbsaito/opencode-unbound/main/install.sh | bash
 #   curl -fsSL https://raw.githubusercontent.com/gbsaito/opencode-unbound/main/install.sh | bash -s -- --uninstall
+#
+# If the detected `opencode` lives in a system directory (e.g. /usr/bin),
+# the script prompts for sudo and uses it only for the final install step.
+# Do NOT write `sudo curl ... | bash`: sudo applies to curl only, bash
+# still runs as your user. (`curl ... | sudo bash` also works.)
 set -euo pipefail
 
 REPO="gbsaito/opencode-unbound"
 APP="opencode-unbound"
-STATE_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/$APP"
+# Invoked via `sudo bash`, $HOME may be root's. Backups/state belong to the
+# user who ran the installer ($SUDO_USER), otherwise a later unprivileged
+# --uninstall would look for them in the wrong place.
+INVOKING_HOME="$HOME"
+if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
+  INVOKING_HOME=$(getent passwd "$SUDO_USER" 2>/dev/null | cut -d: -f6 || true)
+  [ -n "$INVOKING_HOME" ] || INVOKING_HOME="$HOME"
+  case "${XDG_DATA_HOME:-}" in
+    ""|"$INVOKING_HOME"|"$INVOKING_HOME"/*) ;;
+    *) XDG_DATA_HOME="" ;; # leftover root-session value; ignore it
+  esac
+fi
+STATE_DIR="${XDG_DATA_HOME:-$INVOKING_HOME/.local/share}/$APP"
+SUDO=""
 BACKUP_ROOT="$STATE_DIR/backups"
 STATE_FILE="$STATE_DIR/install-state"
 WORK_TMP=""
@@ -35,6 +53,9 @@ Usage: install.sh [options]
   --bin <path>       Install over <path> instead of the detected opencode.
   -h, --help         Show this help.
 
+Installing into a system directory (e.g. /usr/bin) prompts for sudo for
+that step only; backups/state stay in your own data directory above.
+
 The original binary is backed up to:
   ${BACKUP_ROOT}/<timestamp>/opencode.original
 USAGE
@@ -57,6 +78,54 @@ die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
 run() {
   if [ "$DRY_RUN" = 1 ]; then say "  [dry-run] $*"; else "$@"; fi
+}
+
+# True if dir exists and is writable, or its nearest existing ancestor is
+# (a fresh install into a not-yet-created ~/.local/bin needs no root).
+target_dir_writable() {
+  local d="$1"
+  while [ ! -e "$d" ] && [ ! -L "$d" ]; do
+    [ "$d" = "$(dirname "$d")" ] && break
+    d=$(dirname "$d")
+  done
+  [ -w "$d" ]
+}
+
+# System installs (e.g. /usr/bin/opencode from pacman) are not writable by
+# the invoking user. `sudo curl ... | bash` does not fix that -- sudo wraps
+# curl only -- so elevate here, early (before downloading and backing up
+# hundreds of MB), and use sudo only for the operations in the target
+# directory (see run_priv). sudo prompts on the tty, not stdin, so this is
+# safe even though the script itself arrives on stdin.
+ensure_write_access() { # target
+  local target="$1" dir
+  dir=$(dirname "$target")
+  [ "$(id -u)" = 0 ] && return 0
+  target_dir_writable "$dir" && return 0
+  command -v sudo >/dev/null 2>&1 \
+    || die "cannot write to $dir and sudo is not available; re-run as root or use --bin ~/.local/bin/opencode"
+  SUDO="sudo"
+  say "  $dir is not writable as $(id -un); sudo will be used to install into it."
+  [ "$DRY_RUN" = 1 ] && return 0
+  sudo -v || die "sudo authentication failed; re-run interactively, e.g. curl -fsSL https://raw.githubusercontent.com/$REPO/main/install.sh | sudo bash"
+}
+
+run_priv() {
+  if [ "$DRY_RUN" = 1 ]; then
+    if [ -n "$SUDO" ]; then say "  [dry-run] $SUDO $*"; else say "  [dry-run] $*"; fi
+  elif [ -n "$SUDO" ]; then
+    sudo "$@"
+  else
+    "$@"
+  fi
+}
+
+# When run as `... | sudo bash`, files created under the invoking user's
+# STATE_DIR would be root-owned; hand them back to that user.
+chown_state_dir() {
+  if [ "$(id -u)" = 0 ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ] && [ -e "$STATE_DIR" ]; then
+    chown -R "$SUDO_USER" "$STATE_DIR" 2>/dev/null || true
+  fi
 }
 
 [ "$(uname -s)" = "Linux" ] || die "this installer is for Linux only (use the tarballs/AppImage on macOS/Windows)"
@@ -84,7 +153,7 @@ detect_target() {
   elif command -v opencode >/dev/null 2>&1; then
     readlink -f "$(command -v opencode)" 2>/dev/null || command -v opencode
   else
-    echo "$HOME/.local/bin/opencode"
+    echo "$INVOKING_HOME/.local/bin/opencode"
   fi
 }
 
@@ -109,9 +178,9 @@ atomic_replace() { # src dst
   local src="$1" dst="$2" dir tmp
   dir=$(dirname "$dst")
   tmp="$dir/.$(basename "$dst").new.$$"
-  run cp "$src" "$tmp"
-  run chmod +x "$tmp"
-  run mv -f "$tmp" "$dst"
+  run_priv cp "$src" "$tmp"
+  run_priv chmod +x "$tmp"
+  run_priv mv -f "$tmp" "$dst"
 }
 
 do_uninstall() {
@@ -132,17 +201,18 @@ do_uninstall() {
     fi
   fi
   [ -n "$target" ] || die "no install state found; pass --bin <path> of the installed binary"
+  ensure_write_access "$target"
   if [ -n "$backup" ] && [ "$backup" != "none" ] && [ -f "$backup" ]; then
     say "Restoring original binary:"
     say "  from: $backup"
     say "  to:   $target"
-    [ -w "$(dirname "$target")" ] || [ -w "$target" ] || die "cannot write to $target (check permissions)"
     atomic_replace "$backup" "$target"
   else
     say "No backup found; removing installed binary: $target"
-    run rm -f "$target"
+    run_priv rm -f "$target"
   fi
   run rm -f "$STATE_FILE"
+  chown_state_dir
   say "Done. The stock binary is back (or opencode was removed if there was no original)."
   say "Backups kept in: $BACKUP_ROOT"
 }
@@ -151,6 +221,8 @@ do_install() {
   local arch version asset url tmp target ts bdir
   arch=$(detect_arch)
   target=$(detect_target)
+  # Fail (or prompt for sudo) before downloading/backing up anything.
+  ensure_write_access "$target"
   version=$(resolve_version)
   asset="$APP-$version-$arch.tar.gz"
   url="https://github.com/$REPO/releases/download/v$version/$asset"
@@ -197,10 +269,7 @@ do_install() {
     backup_path="none"
   fi
 
-  [ -d "$(dirname "$target")" ] || run mkdir -p "$(dirname "$target")"
-  if [ "$DRY_RUN" != 1 ]; then
-    [ -w "$(dirname "$target")" ] || die "cannot write to $(dirname "$target") (check permissions)"
-  fi
+  [ -d "$(dirname "$target")" ] || run_priv mkdir -p "$(dirname "$target")"
   if [ "$DRY_RUN" != 1 ]; then
     atomic_replace "$bin" "$target"
     mkdir -p "$STATE_DIR"
@@ -210,11 +279,16 @@ do_install() {
       printf 'version=%s\n' "$version"
       printf 'installed_at=%s\n' "$ts"
     } > "$STATE_FILE"
+    chown_state_dir
     local got
     got=$("$target" --version 2>&1 | head -n1 || true)
     say "Installed: $got"
   else
-    say "  [dry-run] atomic replace of $target"
+    if [ -n "$SUDO" ]; then
+      say "  [dry-run] $SUDO atomic replace of $target"
+    else
+      say "  [dry-run] atomic replace of $target"
+    fi
   fi
   say ""
   say "OpenCode Unbound is installed. Close and reopen running opencode sessions to use it."
