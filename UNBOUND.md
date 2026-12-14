@@ -1,6 +1,6 @@
 # OpenCode Unbound
 
-OpenCode 2.5.0 fork with model-prompt guardrails removed and outbound
+OpenCode 2.5.1 fork with model-prompt guardrails removed and outbound
 telemetry disabled. No fences — the model helps with the request in front
 of it instead of refusing on policy grounds.
 
@@ -70,7 +70,7 @@ Verify downloads with `checksums.sha256`.
 
 ```bash
 bun install
-OPENCODE_VERSION=2.5.0 OPENCODE_CHANNEL=latest \
+OPENCODE_VERSION=2.5.1 OPENCODE_CHANNEL=latest \
   bun run --cwd packages/cli script/build.ts --single
 # output: packages/cli/dist/cli-linux-x64/bin/opencode
 ```
